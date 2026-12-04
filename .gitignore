@@ -1,0 +1,10 @@
+*.atom
+*.db
+*.wal
+*.log
+*.tmp
+.env
+.vscode/
+.idea/
+coverage.out
+*.test
