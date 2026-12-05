@@ -22,12 +22,28 @@ var (
 	ErrInvalidDatabase = errors.New("invalid database file")
 	ErrCorruptRecord   = errors.New("corrupt database record")
 	ErrNilCallback     = errors.New("scan callback cannot be nil")
+	ErrFileClosed      = errors.New("database file is closed")
 )
+
+type fileOperations struct {
+	rename   func(string, string) error
+	remove   func(string) error
+	openFile func(string, int, os.FileMode) (*os.File, error)
+}
+
+func defaultFileOperations() fileOperations {
+	return fileOperations{
+		rename:   os.Rename,
+		remove:   os.Remove,
+		openFile: os.OpenFile,
+	}
+}
 
 type File struct {
 	mu   sync.Mutex
 	file *os.File
 	path string
+	ops  fileOperations
 }
 
 func Open(path string) (*File, error) {
@@ -83,6 +99,7 @@ func Open(path string) (*File, error) {
 	return &File{
 		file: f,
 		path: absolutePath,
+		ops:  defaultFileOperations(),
 	}, nil
 }
 
@@ -108,6 +125,10 @@ func (f *File) Append(record Record) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
+	if f.file == nil {
+		return ErrFileClosed
+	}
+
 	start, err := f.file.Seek(0, io.SeekEnd)
 	if err != nil {
 		return err
@@ -129,6 +150,10 @@ func (f *File) Append(record Record) error {
 }
 
 func (f *File) rollback(start int64, writeErr error) error {
+	if f.file == nil {
+		return errors.Join(writeErr, ErrFileClosed)
+	}
+
 	if err := f.file.Truncate(start); err != nil {
 		return errors.Join(writeErr, err)
 	}
@@ -172,10 +197,18 @@ func (f *File) ScanEach(fn func(Record) error) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
+	if f.file == nil {
+		return ErrFileClosed
+	}
+
 	return f.scanEachLocked(fn, true)
 }
 
 func (f *File) scanEachLocked(fn func(Record) error, recoverIncomplete bool) error {
+	if f.file == nil {
+		return ErrFileClosed
+	}
+
 	stat, err := f.file.Stat()
 	if err != nil {
 		return err
@@ -275,6 +308,10 @@ func (f *File) Verify(expected []Record) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
+	if f.file == nil {
+		return ErrFileClosed
+	}
+
 	recordIndex := 0
 
 	err := f.scanEachLocked(func(record Record) error {
@@ -307,6 +344,10 @@ func (f *File) Verify(expected []Record) error {
 }
 
 func (f *File) recoverTail(offset int64) error {
+	if f.file == nil {
+		return ErrFileClosed
+	}
+
 	if err := f.file.Truncate(offset); err != nil {
 		return err
 	}
@@ -318,6 +359,10 @@ func (f *File) Sync() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
+	if f.file == nil {
+		return ErrFileClosed
+	}
+
 	return f.file.Sync()
 }
 
@@ -325,7 +370,14 @@ func (f *File) Close() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	return f.file.Close()
+	if f.file == nil {
+		return nil
+	}
+
+	file := f.file
+	f.file = nil
+
+	return file.Close()
 }
 
 func (f *File) Path() string {
