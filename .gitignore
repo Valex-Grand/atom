@@ -8,3 +8,7 @@
 .idea/
 coverage.out
 *.test
+
+*.prof
+*.test
+*.test.exe
