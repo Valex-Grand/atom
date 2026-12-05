@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -205,5 +206,120 @@ func TestDetectChecksumCorruption(t *testing.T) {
 	_, err = db.Scan()
 	if !errors.Is(err, ErrCorruptRecord) {
 		t.Fatalf("expected ErrCorruptRecord, got %v", err)
+	}
+}
+
+func TestCloseIsIdempotent(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "close.atom"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.Close(); err != nil {
+		t.Fatalf("second close should succeed, got %v", err)
+	}
+}
+
+func TestOperationsAfterClose(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "closed.atom"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	record := Record{
+		Sequence:  1,
+		Operation: OpPut,
+		Key:       []byte("key"),
+		Value:     []byte("value"),
+	}
+
+	if err := db.Append(record); !errors.Is(err, ErrFileClosed) {
+		t.Fatalf("expected ErrFileClosed from Append, got %v", err)
+	}
+
+	if _, err := db.Scan(); !errors.Is(err, ErrFileClosed) {
+		t.Fatalf("expected ErrFileClosed from Scan, got %v", err)
+	}
+
+	if err := db.ScanEach(func(Record) error {
+		return nil
+	}); !errors.Is(err, ErrFileClosed) {
+		t.Fatalf("expected ErrFileClosed from ScanEach, got %v", err)
+	}
+
+	if err := db.Verify(nil); !errors.Is(err, ErrFileClosed) {
+		t.Fatalf("expected ErrFileClosed from Verify, got %v", err)
+	}
+
+	if err := db.Sync(); !errors.Is(err, ErrFileClosed) {
+		t.Fatalf("expected ErrFileClosed from Sync, got %v", err)
+	}
+}
+
+func TestConcurrentAppendAndClose(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "concurrent.atom"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+
+	for i := uint64(1); i <= 32; i++ {
+		wg.Add(1)
+
+		go func(sequence uint64) {
+			defer wg.Done()
+
+			err := db.Append(Record{
+				Sequence:  sequence,
+				Operation: OpPut,
+				Key:       []byte("key"),
+				Value:     []byte("value"),
+			})
+
+			if err != nil && !errors.Is(err, ErrFileClosed) {
+				t.Errorf("unexpected Append error: %v", err)
+			}
+		}(i)
+	}
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+
+		if err := db.Close(); err != nil {
+			t.Errorf("unexpected Close error: %v", err)
+		}
+	}()
+
+	wg.Wait()
+
+	if err := db.Close(); err != nil {
+		t.Fatalf("second Close should succeed, got %v", err)
+	}
+}
+
+func TestPathAfterClose(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "path.atom")
+
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if db.Path() != path {
+		t.Fatalf("unexpected path: %s", db.Path())
 	}
 }
